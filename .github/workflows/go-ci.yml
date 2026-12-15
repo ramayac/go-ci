@@ -11,8 +11,12 @@ on:
         description: "Directory containing go.mod"
         type: string
         default: '.'
+      pre-cmd:
+        description: "Optional command run inside working-directory before go test"
+        type: string
+        default: ''
       extra-cmd:
-        description: "Optional extra verification command run inside working-directory"
+        description: "Optional extra verification command run inside working-directory after go test"
         type: string
         default: ''
       gosec-args:
@@ -61,6 +65,10 @@ jobs:
 
       - name: Vet
         run: go vet ./...
+
+      - name: Run pre-test command
+        if: inputs.pre-cmd != ''
+        run: ${{ inputs.pre-cmd }}
 
       - name: Run tests with race detector
         run: CGO_ENABLED=1 go test -race ./...
