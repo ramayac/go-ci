@@ -1,0 +1,130 @@
+name: Reusable Go CI
+
+on:
+  workflow_call:
+    inputs:
+      go-version:
+        description: "Go version to install (e.g. '1.27.x')"
+        type: string
+        default: '1.27.x'
+      working-directory:
+        description: "Directory containing go.mod"
+        type: string
+        default: '.'
+      extra-cmd:
+        description: "Optional extra verification command run inside working-directory"
+        type: string
+        default: ''
+      gosec-args:
+        description: "Arguments passed to gosec"
+        type: string
+        default: '-quiet ./...'
+      cache:
+        description: "Enable Go module cache in setup-go"
+        type: boolean
+        default: true
+      trivy-ignore-unfixed:
+        description: "Ignore unfixed vulnerabilities in Trivy"
+        type: boolean
+        default: true
+
+permissions: {}
+
+jobs:
+  verify:
+    name: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: ${{ inputs.working-directory }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: ${{ inputs.go-version }}
+          check-latest: true
+          cache: ${{ inputs.cache }}
+          cache-dependency-path: ${{ inputs.working-directory }}/go.sum
+
+      - name: Verify dependencies
+        run: go mod verify
+
+      - name: Build packages
+        run: go build ./...
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Run tests with race detector
+        run: CGO_ENABLED=1 go test -race ./...
+
+      - name: Run extra verification command
+        if: inputs.extra-cmd != ''
+        run: ${{ inputs.extra-cmd }}
+
+  govulncheck:
+    name: govulncheck
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: ${{ inputs.working-directory }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: ${{ inputs.go-version }}
+          check-latest: true
+          cache: ${{ inputs.cache }}
+          cache-dependency-path: ${{ inputs.working-directory }}/go.sum
+
+      - name: Run govulncheck
+        run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
+
+  security:
+    name: security
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: ${{ inputs.working-directory }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: ${{ inputs.go-version }}
+          check-latest: true
+          cache: ${{ inputs.cache }}
+          cache-dependency-path: ${{ inputs.working-directory }}/go.sum
+
+      - name: Run gosec static security analysis
+        run: go run github.com/securego/gosec/v2/cmd/gosec@v2.30.0 ${{ inputs.gosec-args }}
+
+      - name: Run Trivy filesystem and secret scan
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: fs
+          scan-ref: .
+          scanners: vuln,misconfig,secret
+          severity: HIGH,CRITICAL
+          ignore-unfixed: ${{ inputs.trivy-ignore-unfixed }}
+          exit-code: 1

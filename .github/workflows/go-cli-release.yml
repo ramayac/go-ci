@@ -1,0 +1,105 @@
+name: Reusable Go CLI Release
+
+on:
+  workflow_call:
+    inputs:
+      binary-name:
+        description: "Output binary and archive prefix name"
+        type: string
+        required: true
+      main-pkg:
+        description: "Main package path to build (e.g. '.' or './cmd/mycli')"
+        type: string
+        default: '.'
+      go-version:
+        description: "Go version to install (e.g. '1.27.x')"
+        type: string
+        default: '1.27.x'
+      version-var:
+        description: "Go linker variable for version injection"
+        type: string
+        default: 'main.version'
+
+permissions: {}
+
+jobs:
+  release:
+    name: release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - name: Harden Runner (Egress Audit)
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: ${{ inputs.go-version }}
+          check-latest: true
+
+      - name: Verify dependencies and run govulncheck
+        run: |
+          go mod verify
+          go vet ./...
+          go run golang.org/x/vuln/cmd/govulncheck@latest ./...
+
+      - name: Run tests with race detector
+        run: CGO_ENABLED=1 go test -race ./...
+
+      - name: Build static archives (linux/darwin, amd64/arm64)
+        env:
+          BINARY_NAME: ${{ inputs.binary-name }}
+          MAIN_PKG: ${{ inputs.main-pkg }}
+          VERSION_VAR: ${{ inputs.version-var }}
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          COMMIT="$(git rev-parse --short HEAD)"
+          DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          mkdir -p dist
+
+          for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64; do
+            GOOS="${target%/*}"
+            GOARCH="${target#*/}"
+            STAGE="$(mktemp -d)"
+            CGO_ENABLED=0 GOOS="${GOOS}" GOARCH="${GOARCH}" go build \
+              -trimpath \
+              -ldflags "-s -w -X ${VERSION_VAR}=${TAG}-${COMMIT}-${DATE}" \
+              -o "${STAGE}/${BINARY_NAME}" \
+              "${MAIN_PKG}"
+            ARCHIVE="${BINARY_NAME}_${TAG}_${GOOS}_${GOARCH}.tar.gz"
+            tar -czf "dist/${ARCHIVE}" -C "${STAGE}" "${BINARY_NAME}"
+            rm -rf "${STAGE}"
+          done
+
+          (
+            cd dist
+            sha256sum "${BINARY_NAME}"_*.tar.gz > checksums.txt
+            sha256sum -c checksums.txt
+            cat checksums.txt
+          )
+
+      - name: Attest build provenance (public repos only)
+        if: github.event.repository.private == false
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            dist/*.tar.gz
+            dist/checksums.txt
+
+      - name: Upload release assets
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release upload "${GITHUB_REF_NAME}" dist/* --repo "${GITHUB_REPOSITORY}" --clobber
