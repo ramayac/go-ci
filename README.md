@@ -28,6 +28,8 @@ permissions: {}
 
 jobs:
   ci:
+    permissions:
+      contents: read
     uses: ramayac/go-ci/.github/workflows/go-ci.yml@<40-char-sha>
     with:
       go-version: '1.27.x'
