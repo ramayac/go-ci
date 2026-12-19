@@ -42,3 +42,28 @@ Future self-upgrading Go CLIs should pin `--signer-workflow ramayac/go-ci/.githu
 
 ### 3. `.github/workflows/dependabot-automerge.yml`
 Approves and enables squash auto-merge on Dependabot `semver-patch` and `semver-minor` PRs (never `semver-major`). Requires `allow_auto_merge: true`, `can_approve_pull_request_reviews: true`, and scoped `.github/CODEOWNERS` clearing ownership on `go.mod`, `go.sum`, and `.github/workflows/`.
+
+**Public repository requirement:** GitHub blocks `pull_request_target` on public repositories by default. Add a workflow-scoped Actions event policy so only `.github/workflows/dependabot-automerge.yml` can trigger on `pull_request_target`:
+
+```bash
+gh api -X POST "repos/<OWNER>/<REPO>/actions/policies" --input - <<'EOF'
+{
+  "name": "allow-dependabot-automerge",
+  "enforcement": "active",
+  "conditions": {
+    "workflow_path": {
+      "include": [".github/workflows/dependabot-automerge.yml"],
+      "exclude": []
+    }
+  },
+  "rules": [
+    {
+      "type": "restrict_action_events",
+      "parameters": {
+        "allowed_events": ["pull_request_target"]
+      }
+    }
+  ]
+}
+EOF
+```
