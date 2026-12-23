@@ -1,0 +1,134 @@
+name: Reusable Docker Publish (GHCR)
+
+on:
+  workflow_call:
+    inputs:
+      context:
+        description: "Docker build context directory"
+        type: string
+        default: '.'
+      platforms:
+        description: "Target platforms (empty for single-arch host build, e.g. AWS Lambda)"
+        type: string
+        default: 'linux/amd64,linux/arm64'
+      provenance:
+        description: "Attach SLSA build provenance to the container image (set false for AWS Lambda)"
+        type: boolean
+        default: true
+      trivy-scan:
+        description: "Build local image and fail on HIGH/CRITICAL Trivy vulnerabilities before pushing"
+        type: boolean
+        default: false
+      compute-git-version:
+        description: "Compute VERSION from git describe, short COMMIT, and commit DATE (requires full git history)"
+        type: boolean
+        default: false
+      tags:
+        description: "docker/metadata-action tags specification"
+        type: string
+        default: |
+          type=semver,pattern={{version}}
+          type=semver,pattern={{major}}.{{minor}}
+          type=raw,value=latest
+          type=sha,prefix=sha-
+
+permissions: {}
+
+jobs:
+  docker:
+    name: Publish Docker Image
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Harden Runner (Egress Audit)
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: ${{ inputs.compute-git-version && 0 || 1 }}
+          persist-credentials: false
+
+      - name: Compute version info
+        id: version
+        env:
+          COMPUTE_GIT_VERSION: ${{ inputs.compute-git-version }}
+        run: |
+          if [ "${COMPUTE_GIT_VERSION}" = "true" ]; then
+            COMMIT=$(git log -1 --format="%h")
+            DATE=$(git log -1 --format="%ad" --date=short)
+            TAG=$(git describe --tags --abbrev=0 2>/dev/null || true)
+            VERSION=${TAG:-$COMMIT}
+          else
+            VERSION="${GITHUB_REF_NAME}"
+            COMMIT="${GITHUB_SHA}"
+            DATE=$(date -u +%Y-%m-%d)
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "commit=$COMMIT"   >> "$GITHUB_OUTPUT"
+          echo "date=$DATE"       >> "$GITHUB_OUTPUT"
+
+      - name: Setup QEMU
+        if: inputs.platforms != ''
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+
+      - name: Setup Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          driver: ${{ inputs.trivy-scan && 'docker' || 'docker-container' }}
+
+      - name: Build image for vulnerability scan
+        if: inputs.trivy-scan
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: ${{ inputs.context }}
+          load: true
+          push: false
+          provenance: false
+          tags: local-scan:latest
+          build-args: |
+            VERSION=${{ steps.version.outputs.version }}
+            COMMIT=${{ steps.version.outputs.commit }}
+            DATE=${{ steps.version.outputs.date }}
+
+      - name: Scan container image with Trivy
+        if: inputs.trivy-scan
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: image
+          image-ref: local-scan:latest
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: 1
+
+      - name: Log in to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract Docker metadata
+        id: meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        with:
+          images: ghcr.io/${{ github.repository }}
+          tags: ${{ inputs.tags }}
+
+      - name: Build and push to GHCR
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: ${{ inputs.context }}
+          platforms: ${{ inputs.platforms }}
+          push: true
+          provenance: ${{ inputs.provenance }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            VERSION=${{ steps.version.outputs.version }}
+            COMMIT=${{ steps.version.outputs.commit }}
+            DATE=${{ steps.version.outputs.date }}
