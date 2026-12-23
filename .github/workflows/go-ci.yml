@@ -128,6 +128,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up Go
+        id: setup-go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: ${{ inputs.go-version }}
@@ -135,8 +136,20 @@ jobs:
           cache: ${{ inputs.cache }}
           cache-dependency-path: ${{ inputs.working-directory }}/go.sum
 
+      - name: Cache gosec binary
+        id: gosec-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/go/bin/gosec
+          key: gosec-v2.30.0-${{ runner.os }}-${{ runner.arch }}-${{ steps.setup-go.outputs.go-version }}
+
+      - name: Install gosec
+        if: steps.gosec-cache.outputs.cache-hit != 'true'
+        run: go install github.com/securego/gosec/v2/cmd/gosec@v2.30.0
+
       - name: Run gosec static security analysis
-        run: go run github.com/securego/gosec/v2/cmd/gosec@v2.30.0 ${{ inputs.gosec-args }}
+        run: |
+          "$(go env GOPATH)/bin/gosec" ${{ inputs.gosec-args }}
 
       - name: Run Trivy filesystem and secret scan
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
