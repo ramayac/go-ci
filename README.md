@@ -8,7 +8,7 @@ Central reusable GitHub Actions workflows for `ramayac` Go repositories.
 Runs three standard checks on every Go repository (default runner: `ubuntu-slim`, override with `runs-on: ubuntu-latest` if a job exceeds 15 minutes):
 - `verify`: installs `gcc`/`make` if absent, then runs `go mod verify`, `go build ./...`, `go vet ./...`, `go test -race ./...`, plus optional `pre-cmd` and `extra-cmd`.
 - `govulncheck`: strict `govulncheck ./...` on the latest Go patch release (`check-latest: true`).
-- `security`: `gosec` via `go run` on the runner Go toolchain + Trivy filesystem/secret scan (`HIGH,CRITICAL`).
+- `security`: cached `gosec` binary (`actions/cache`) + Trivy filesystem/secret scan (`HIGH,CRITICAL`).
 
 When called from a job named `ci`, GitHub creates three required status checks: `ci / verify`, `ci / govulncheck`, and `ci / security`.
 
@@ -76,3 +76,53 @@ gh api -X POST "repos/<OWNER>/<REPO>/actions/policies" --input - <<'EOF'
 }
 EOF
 ```
+
+### 4. `.github/workflows/docker-publish.yml`
+Builds and pushes container images to `ghcr.io/<owner>/<repo>` on `ubuntu-latest` with `harden-runner`, optional multi-arch QEMU/Buildx (`linux/amd64,linux/arm64`), optional local Trivy `HIGH,CRITICAL` scan (`trivy-scan: true`), and optional `git describe` version metadata (`compute-git-version: true`).
+
+Centralizing Docker actions here keeps major `docker/*` action bumps in one repository instead of repeating them across every caller repo.
+
+#### Caller Example
+```yaml
+jobs:
+  docker:
+    permissions:
+      contents: read
+      packages: write
+    uses: ramayac/go-ci/.github/workflows/docker-publish.yml@<40-char-sha>
+```
+
+For AWS Lambda single-arch images with pre-push Trivy scanning (e.g. `mdblog`):
+```yaml
+jobs:
+  build-and-push-ghcr:
+    permissions:
+      contents: read
+      packages: write
+    uses: ramayac/go-ci/.github/workflows/docker-publish.yml@<40-char-sha>
+    with:
+      platforms: ''
+      provenance: false
+      trivy-scan: true
+      compute-git-version: true
+      tags: |
+        type=semver,pattern={{version}}
+        type=semver,pattern={{major}}.{{minor}}
+        type=raw,value=latest
+        type=sha,format=short
+```
+
+### 5. Dependabot Grouping Standard
+Add `groups:` to `.github/dependabot.yml` in every repository so weekly updates arrive as at most one auto-merged `minor-and-patch` PR and one reviewable `major` PR per ecosystem:
+
+```yaml
+    groups:
+      gomod-minor-and-patch:
+        update-types:
+          - minor
+          - patch
+      gomod-major:
+        update-types:
+          - major
+```
+(Use `actions-minor-and-patch` and `actions-major` for `github-actions`.)
