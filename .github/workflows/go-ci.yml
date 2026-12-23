@@ -31,13 +31,17 @@ on:
         description: "Ignore unfixed vulnerabilities in Trivy"
         type: boolean
         default: true
+      runs-on:
+        description: "Runner label for CI jobs (default: ubuntu-slim for lower private-repo billing)"
+        type: string
+        default: 'ubuntu-slim'
 
 permissions: {}
 
 jobs:
   verify:
     name: verify
-    runs-on: ubuntu-latest
+    runs-on: ${{ inputs.runs-on }}
     permissions:
       contents: read
     defaults:
@@ -56,6 +60,13 @@ jobs:
           check-latest: true
           cache: ${{ inputs.cache }}
           cache-dependency-path: ${{ inputs.working-directory }}/go.sum
+
+      - name: Ensure gcc and make
+        run: |
+          if ! command -v gcc >/dev/null 2>&1 || ! command -v make >/dev/null 2>&1; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq --no-install-recommends gcc libc6-dev make
+          fi
 
       - name: Verify dependencies
         run: go mod verify
@@ -79,7 +90,7 @@ jobs:
 
   govulncheck:
     name: govulncheck
-    runs-on: ubuntu-latest
+    runs-on: ${{ inputs.runs-on }}
     permissions:
       contents: read
     defaults:
@@ -104,7 +115,7 @@ jobs:
 
   security:
     name: security
-    runs-on: ubuntu-latest
+    runs-on: ${{ inputs.runs-on }}
     permissions:
       contents: read
     defaults:
