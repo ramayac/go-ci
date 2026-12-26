@@ -6,9 +6,9 @@ Central reusable GitHub Actions workflows for `ramayac` Go repositories.
 
 ### 1. `.github/workflows/go-ci.yml`
 Runs three standard checks on every Go repository (default runner: `ubuntu-slim`, override with `runs-on: ubuntu-latest` if a job exceeds 15 minutes):
-- `verify`: installs `gcc`/`make` if absent, then runs `go mod verify`, `go build ./...`, `go vet ./...`, `go test -race ./...`, plus optional `pre-cmd` and `extra-cmd`.
-- `govulncheck`: strict `govulncheck ./...` on the latest Go patch release (`check-latest: true`).
-- `security`: cached `gosec` binary (`actions/cache`) + Trivy filesystem/secret scan (`HIGH,CRITICAL`).
+- `verify`: caches `GOCACHE` and `GOMODCACHE` using both `go.mod` and `go.sum` (so stdlib-only repos without `go.sum` keep `cache: true`), then runs `go mod verify`, `CGO_ENABLED=0 go build ./...`, `go vet ./...`, and `CGO_ENABLED=0 go test ./...` (plus optional `pre-cmd` and `extra-cmd`) with a single shared `GOCACHE`. On `schedule` runs (or when `race: true` is set), `verify` promotes `ubuntu-slim` to `ubuntu-latest`, installs `gcc` if absent, skips the separate non-race `go build`, and runs `CGO_ENABLED=1 go test -race ./...`.
+- `govulncheck`: cached `govulncheck` binary (`actions/cache`) running strict `govulncheck ./...` against the live Go vulnerability database on the latest Go patch release (`check-latest: true`).
+- `security`: cached `gosec` binary + SHA256-verified `gitleaks` git secret scan (`actions/cache`).
 
 When called from a job named `ci`, GitHub creates three required status checks: `ci / verify`, `ci / govulncheck`, and `ci / security`.
 
@@ -22,7 +22,7 @@ on:
   pull_request:
     branches: [main]
   schedule:
-    - cron: '0 6 * * 1'
+    - cron: '0 6 1,15 * *' # Biweekly (1st and 15th) — runs go test -race
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
