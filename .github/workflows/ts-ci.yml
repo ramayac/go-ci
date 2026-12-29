@@ -1,0 +1,171 @@
+name: Reusable TypeScript CI
+
+on:
+  workflow_call:
+    inputs:
+      node-version:
+        description: "Node.js version to install (e.g. '22')"
+        type: string
+        default: '22'
+      pnpm-version:
+        description: "Optional pnpm version (leave empty to read packageManager from package.json)"
+        type: string
+        default: ''
+      working-directory:
+        description: "Directory containing package.json and pnpm-lock.yaml"
+        type: string
+        default: '.'
+      runs-on:
+        description: "Runner label for CI jobs (default: ubuntu-slim for lower private-repo billing)"
+        type: string
+        default: 'ubuntu-slim'
+      lint-cmd:
+        description: "Lint command executed inside working-directory"
+        type: string
+        default: 'make lint'
+      test-cmd:
+        description: "Test command executed inside working-directory"
+        type: string
+        default: 'make test'
+      build-cmd:
+        description: "Build command executed inside working-directory"
+        type: string
+        default: 'make build'
+      audit-level:
+        description: "Minimum vulnerability severity for pnpm audit --prod (low, moderate, high, critical)"
+        type: string
+        default: 'high'
+
+permissions: {}
+
+jobs:
+  verify:
+    name: verify
+    runs-on: ${{ inputs.runs-on }}
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: ${{ inputs.working-directory }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Ensure make is installed
+        run: |
+          if ! command -v make >/dev/null 2>&1; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq --no-install-recommends make
+          fi
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: ${{ inputs.pnpm-version }}
+          package_json_file: ${{ inputs.working-directory }}/package.json
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ inputs.node-version }}
+          cache: 'pnpm'
+          cache-dependency-path: ${{ inputs.working-directory }}/pnpm-lock.yaml
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Lint
+        if: inputs.lint-cmd != ''
+        run: ${{ inputs.lint-cmd }}
+
+      - name: Test
+        if: inputs.test-cmd != ''
+        run: ${{ inputs.test-cmd }}
+
+      - name: Build
+        if: inputs.build-cmd != ''
+        run: ${{ inputs.build-cmd }}
+
+  security:
+    name: security
+    runs-on: ${{ inputs.runs-on }}
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: ${{ inputs.working-directory }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: ${{ inputs.pnpm-version }}
+          package_json_file: ${{ inputs.working-directory }}/package.json
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ inputs.node-version }}
+          cache: 'pnpm'
+          cache-dependency-path: ${{ inputs.working-directory }}/pnpm-lock.yaml
+
+      - name: Cache gitleaks binary
+        id: gitleaks-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.local/bin/gitleaks
+          key: gitleaks-v8.30.1-${{ runner.os }}-${{ runner.arch }}
+
+      - name: Install gitleaks
+        if: steps.gitleaks-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          case "${RUNNER_OS}-${RUNNER_ARCH}" in
+            Linux-X64)
+              ASSET="gitleaks_8.30.1_linux_x64.tar.gz"
+              SHA256="551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb"
+              ;;
+            Linux-ARM64)
+              ASSET="gitleaks_8.30.1_linux_arm64.tar.gz"
+              SHA256="e4a487ee7ccd7d3a7f7ec08657610aa3606637dab924210b3aee62570fb4b080"
+              ;;
+            macOS-X64)
+              ASSET="gitleaks_8.30.1_darwin_x64.tar.gz"
+              SHA256="dfe101a4db2255fc85120ac7f3d25e4342c3c20cf749f2c20a18081af1952709"
+              ;;
+            macOS-ARM64)
+              ASSET="gitleaks_8.30.1_darwin_arm64.tar.gz"
+              SHA256="b40ab0ae55c505963e365f271a8d3846efbc170aa17f2607f13df610a9aeb6a5"
+              ;;
+            *)
+              echo "Unsupported runner: ${RUNNER_OS}-${RUNNER_ARCH}" >&2
+              exit 1
+              ;;
+          esac
+          TMP_DIR="$(mktemp -d)"
+          trap 'rm -rf "${TMP_DIR}"' EXIT
+          curl -fsSL "https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/${ASSET}" -o "${TMP_DIR}/${ASSET}"
+          if command -v sha256sum >/dev/null 2>&1; then
+            printf '%s  %s\n' "${SHA256}" "${TMP_DIR}/${ASSET}" | sha256sum -c -
+          else
+            printf '%s  %s\n' "${SHA256}" "${TMP_DIR}/${ASSET}" | shasum -a 256 -c -
+          fi
+          mkdir -p "${HOME}/.local/bin"
+          tar -xzf "${TMP_DIR}/${ASSET}" -C "${HOME}/.local/bin" gitleaks
+          chmod 0755 "${HOME}/.local/bin/gitleaks"
+
+      - name: Run pnpm production audit
+        env:
+          AUDIT_LEVEL: ${{ inputs.audit-level }}
+        run: pnpm audit --prod --audit-level="${AUDIT_LEVEL}"
+
+      - name: Run gitleaks secret scan
+        working-directory: ${{ github.workspace }}
+        run: |
+          "${HOME}/.local/bin/gitleaks" git . --platform github --no-banner --redact

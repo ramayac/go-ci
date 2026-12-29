@@ -1,0 +1,146 @@
+name: Reusable Cloudflare Workers Deploy
+
+on:
+  workflow_call:
+    inputs:
+      node-version:
+        description: "Node.js version to install (e.g. '22')"
+        type: string
+        default: '22'
+      working-directory:
+        description: "Directory containing wrangler.jsonc"
+        type: string
+        default: '.'
+      setup-go:
+        description: "Install Go before running build-cmd (for Go-backed static site generators)"
+        type: boolean
+        default: false
+      go-version:
+        description: "Go version to install when setup-go is true"
+        type: string
+        default: '1.27.x'
+      setup-pnpm:
+        description: "Install pnpm and run pnpm install --frozen-lockfile when pnpm-lock.yaml is present"
+        type: boolean
+        default: true
+      build-cmd:
+        description: "Build command executed before wrangler deploy"
+        type: string
+        default: 'make build'
+      smoke-url:
+        description: "Optional HTTPS URL to verify status 200 and security headers after deploy"
+        type: string
+        default: ''
+    secrets:
+      CLOUDFLARE_API_TOKEN:
+        description: "Cloudflare API token with Workers deploy permissions (optional; skips deploy if empty)"
+        required: false
+      CLOUDFLARE_ACCOUNT_ID:
+        description: "Cloudflare Account ID (optional when configured in wrangler.jsonc or token scope)"
+        required: false
+
+permissions: {}
+
+jobs:
+  deploy:
+    name: Deploy to Cloudflare Workers
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: ${{ inputs.working-directory }}
+    steps:
+      - name: Harden Runner (Egress Audit)
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
+        with:
+          egress-policy: audit
+
+      - name: Check Cloudflare credentials
+        id: creds
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          if [ -z "${CLOUDFLARE_API_TOKEN}" ]; then
+            echo "Skipping Cloudflare deploy: CLOUDFLARE_API_TOKEN secret is not configured."
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Checkout
+        if: steps.creds.outputs.enabled == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
+        if: steps.creds.outputs.enabled == 'true' && inputs.setup-go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: ${{ inputs.go-version }}
+          check-latest: true
+
+      - name: Set up pnpm
+        if: steps.creds.outputs.enabled == 'true' && inputs.setup-pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          package_json_file: ${{ inputs.working-directory }}/package.json
+
+      - name: Set up Node.js
+        if: steps.creds.outputs.enabled == 'true'
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ inputs.node-version }}
+
+      - name: Install pnpm dependencies
+        if: steps.creds.outputs.enabled == 'true' && inputs.setup-pnpm
+        run: |
+          if [ -f pnpm-lock.yaml ]; then
+            pnpm install --frozen-lockfile
+          fi
+
+      - name: Build assets
+        if: steps.creds.outputs.enabled == 'true' && inputs.build-cmd != ''
+        env:
+          APP_VERSION: ${{ github.ref_name }}
+        run: ${{ inputs.build-cmd }}
+
+      - name: Deploy with Wrangler
+        if: steps.creds.outputs.enabled == 'true'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          WRANGLER_HIDE_BANNER: 'true'
+        run: npx --yes wrangler deploy
+
+      - name: Smoke check deployed URL
+        if: steps.creds.outputs.enabled == 'true' && inputs.smoke-url != ''
+        env:
+          SMOKE_URL: ${{ inputs.smoke-url }}
+        run: |
+          set -euo pipefail
+          HEADERS_FILE="$(mktemp)"
+          trap 'rm -f "${HEADERS_FILE}"' EXIT
+          STATUS=""
+          for attempt in 1 2 3 4 5; do
+            STATUS="$(curl -sS -D "${HEADERS_FILE}" -o /dev/null -w '%{http_code}' "${SMOKE_URL}" || true)"
+            if [ "${STATUS}" = "200" ]; then
+              break
+            fi
+            echo "Attempt ${attempt}: got HTTP ${STATUS:-err} from ${SMOKE_URL}, retrying in 5s..."
+            sleep 5
+          done
+          if [ "${STATUS}" != "200" ]; then
+            echo "Smoke check failed: expected HTTP 200 from ${SMOKE_URL}, got ${STATUS:-err}" >&2
+            exit 1
+          fi
+          grep -qi '^x-content-type-options:.*nosniff' "${HEADERS_FILE}" || {
+            echo "Missing X-Content-Type-Options: nosniff header on ${SMOKE_URL}" >&2
+            exit 1
+          }
+          grep -qi '^x-frame-options:.*deny' "${HEADERS_FILE}" || {
+            echo "Missing X-Frame-Options: DENY header on ${SMOKE_URL}" >&2
+            exit 1
+          }
+          echo "Smoke check passed: ${SMOKE_URL} returned HTTP 200 with required security headers."
